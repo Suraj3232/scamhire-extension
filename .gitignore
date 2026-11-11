@@ -1,0 +1,37 @@
+# Byte-compiled / Python caches
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Virtual environments
+venv/
+.venv/
+env/
+ENV/
+
+# Environment variables & secrets
+.env
+.env.*
+!.env.example
+
+# Testing & tool caches
+.pytest_cache/
+.coverage
+htmlcov/
+.tox/
+.nox/
+.deepeval/
+
+# Packaging / build artifacts
+build/
+dist/
+*.egg-info/
+.eggs/
+
+# VS Code
+.vscode/
+
+# OS & log files
+.DS_Store
+Thumbs.db
+*.log

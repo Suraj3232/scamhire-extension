@@ -1,0 +1,85 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>ScamHire AI</title>
+  <!-- External stylesheet only (MV3 CSP forbids inline scripts and recommends external assets) -->
+  <link rel="stylesheet" href="popup.css" />
+</head>
+<body>
+  <div class="popup-container">
+    <!-- Extension header with icon and product title -->
+    <header class="header">
+      <img src="icons/icon48.png" alt="ScamHire AI logo" class="header-logo" width="32" height="32" />
+      <div class="header-text">
+        <h1 class="title">ScamHire AI</h1>
+        <p class="subtitle">Job &amp; Recruitment Scam Scanner</p>
+      </div>
+    </header>
+
+    <!-- Primary manual scan trigger: scanning only runs when the user clicks -->
+    <section class="action-section">
+      <button id="scan-btn" type="button" class="scan-btn">
+        Scan Current Page
+      </button>
+    </section>
+
+    <!-- Loading indicator shown while extracting DOM content or waiting for the backend -->
+    <section id="status-area" class="status-area hidden" aria-live="polite">
+      <span class="spinner" aria-hidden="true"></span>
+      <span id="status-text" class="status-text">Scanning page...</span>
+    </section>
+
+    <!-- Error banner shown if backend is offline, returns an error, or page cannot be scanned -->
+    <section id="error-area" class="error-area hidden" role="alert">
+      <h2 id="error-title" class="error-title">Error</h2>
+      <p id="error-message" class="error-message"></p>
+    </section>
+
+    <!-- Result area displaying returned score, risk level, and reasons -->
+    <main id="result-area" class="result-area" aria-live="polite">
+      <!-- Shown before the first scan -->
+      <div id="result-placeholder" class="result-placeholder">
+        Click <strong>Scan Current Page</strong> to analyze the active tab for recruitment scam indicators.
+      </div>
+
+      <!-- Populated after a successful response from POST /analyze -->
+      <div id="result-content" class="result-content hidden">
+        <div class="result-header">
+          <div class="metric-block">
+            <span class="metric-label">Risk Level</span>
+            <span id="level-badge" class="level-badge level-neutral">--</span>
+          </div>
+          <div class="metric-block metric-right">
+            <span class="metric-label">Score</span>
+            <span id="score-value" class="score-value">--</span>
+          </div>
+        </div>
+
+        <!-- Visual score bar (shown when score is numeric) -->
+        <div id="score-bar-track" class="score-bar-track" aria-hidden="true">
+          <div id="score-bar-fill" class="score-bar-fill"></div>
+        </div>
+
+        <!-- Brief summary of what was extracted from the scanned page -->
+        <p id="scan-summary" class="scan-summary"></p>
+
+        <!-- Detailed reasons list returned by the backend -->
+        <div class="reasons-section">
+          <h2 class="reasons-heading">Reasons</h2>
+          <ul id="reasons-list" class="reasons-list"></ul>
+          <p id="reasons-empty" class="reasons-empty hidden">
+            No specific risk reasons were returned.
+          </p>
+        </div>
+      </div>
+    </main>
+  </div>
+
+  <!-- Separate external JS files (no inline scripts allowed in MV3) -->
+  <script src="api.js"></script>
+  <script src="popup.js"></script>
+</body>
+</html>
+
