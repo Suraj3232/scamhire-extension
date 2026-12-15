@@ -44,7 +44,7 @@
         Click <strong>Scan Current Page</strong> to analyze the active tab for recruitment scam indicators.
       </div>
 
-      <!-- Populated after a successful response from POST /analyze -->
+      <!-- Populated after offline analysis by ScamHireDetector.analyze -->
       <div id="result-content" class="result-content hidden">
         <div class="result-header">
           <div class="metric-block">
@@ -78,7 +78,7 @@
   </div>
 
   <!-- Separate external JS files (no inline scripts allowed in MV3) -->
-  <script src="api.js"></script>
+  <script src="detector.js"></script>
   <script src="popup.js"></script>
 </body>
 </html>

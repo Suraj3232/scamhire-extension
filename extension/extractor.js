@@ -13,32 +13,22 @@
 (() => {
   "use strict";
 
-  // Maximum number of visible text characters sent to the analysis backend.
+  // Maximum number of visible text characters sent to the offline detector.
   const MAX_VISIBLE_TEXT_LENGTH = 5000;
 
   // Standard email pattern matching local-part@domain.tld without trailing punctuation.
   const EMAIL_REGEX = /[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/g;
 
-  /**
-   * Reads and normalizes visible page text, capped at MAX_VISIBLE_TEXT_LENGTH chars.
-   * Uses `innerText` first because it excludes <script>, <style>, and CSS-hidden nodes.
-   */
-  function getRawVisibleText() {
-    let rawText = "";
+  const hostname = (window.location.hostname || "").toLowerCase();
+  const isGmail = hostname === "mail.google.com";
+  const isOutlook =
+    hostname === "outlook.live.com" ||
+    hostname === "outlook.office.com" ||
+    hostname === "outlook.office365.com";
+  const isWebmail = isGmail || isOutlook;
 
-    if (document.body) {
-      rawText =
-        typeof document.body.innerText === "string"
-          ? document.body.innerText
-          : document.body.textContent || "";
-    } else if (document.documentElement) {
-      rawText =
-        typeof document.documentElement.innerText === "string"
-          ? document.documentElement.innerText
-          : document.documentElement.textContent || "";
-    }
-
-    return rawText
+  function normalizeWhitespace(rawText) {
+    return String(rawText || "")
       .replace(/\r\n?/g, "\n")
       .replace(/[ \t]+/g, " ")
       .replace(/ *\n */g, "\n")
@@ -46,27 +36,131 @@
       .trim();
   }
 
+  function readElementVisibleText(element) {
+    if (!element) return "";
+    if (typeof element.innerText === "string") {
+      return element.innerText;
+    }
+    return element.textContent || "";
+  }
+
   /**
-   * Collects unique email addresses found in both full visible text and `mailto:` links.
-   * Scanning full text before the 5000-char slice ensures footer contact emails aren't lost.
+   * Selects the target DOM root to extract text, emails, and links from.
+   * On Gmail and Outlook Web, prefers the opened email / main pane (`[role="main"]`)
+   * over the entire chrome/sidebar, falling back to `document.body`.
    */
-  function extractEmails(fullText) {
+  function getExtractionRoot() {
+    if (isWebmail) {
+      const mainContainer = document.querySelector('[role="main"]');
+      if (isOutlook) {
+        const readingPane =
+          document.querySelector('[role="main"] [aria-label="Reading Pane"]') ||
+          document.querySelector('[aria-label="Reading Pane"]');
+        if (readingPane && normalizeWhitespace(readElementVisibleText(readingPane))) {
+          return readingPane;
+        }
+      }
+      if (mainContainer && normalizeWhitespace(readElementVisibleText(mainContainer))) {
+        return mainContainer;
+      }
+    }
+    return document.body || document.documentElement || null;
+  }
+
+  /**
+   * On Gmail and Outlook Web, collects the signed-in user's own email address(es)
+   * from account switcher controls and "to me" markers so they are not misclassified
+   * as recruiter emails.
+   */
+  function collectOwnWebmailEmails(root) {
+    const ownEmails = new Set();
+    if (!isWebmail) return ownEmails;
+
+    function addFromString(source) {
+      if (!source) return;
+      const matches = String(source).match(EMAIL_REGEX);
+      if (!matches) return;
+      for (const match of matches) {
+        ownEmails.add(match.toLowerCase());
+      }
+    }
+
+    const accountSelectors = [
+      "header",
+      '[role="banner"]',
+      'a[aria-label*="Google Account" i]',
+      'a[href*="accounts.google.com"]',
+      "#O365_MainLink_Me",
+      "#meControl",
+      '[data-testid="meControl"]',
+      'button[aria-label*="Account" i]',
+    ];
+
+    for (const selector of accountSelectors) {
+      let elements;
+      try {
+        elements = document.querySelectorAll(selector);
+      } catch (_err) {
+        continue;
+      }
+      for (const el of elements) {
+        addFromString(el.getAttribute("aria-label"));
+        addFromString(el.getAttribute("title"));
+        addFromString(el.getAttribute("data-email"));
+        addFromString(el.getAttribute("email"));
+        addFromString(readElementVisibleText(el));
+      }
+    }
+
+    if (root) {
+      const selfRecipients = root.querySelectorAll("[email]");
+      for (const el of selfRecipients) {
+        const label = (el.textContent || "").trim().toLowerCase();
+        if (label === "me") {
+          addFromString(el.getAttribute("email"));
+        }
+      }
+    }
+
+    return ownEmails;
+  }
+
+  /**
+   * Reads and normalizes visible text from the extraction root.
+   */
+  function getRawVisibleText(root) {
+    return normalizeWhitespace(readElementVisibleText(root));
+  }
+
+  /**
+   * Collects unique email addresses found in full visible text, `mailto:` links,
+   * and (on webmail) structured `[email]` / `[data-hovercard-id]` attributes,
+   * excluding the signed-in user's own webmail addresses.
+   */
+  function extractEmails(root, fullText, excludedEmails) {
     const uniqueEmails = new Set();
 
     function addMatches(source) {
       if (!source) return;
-      const matches = source.match(EMAIL_REGEX);
+      const matches = String(source).match(EMAIL_REGEX);
       if (!matches) return;
       for (const match of matches) {
-        uniqueEmails.add(match.toLowerCase());
+        const lower = match.toLowerCase();
+        if (!excludedEmails.has(lower)) {
+          uniqueEmails.add(lower);
+        }
       }
     }
 
-    // 1. Scan visible page text.
+    // 1. Scan visible text from the extraction root.
     addMatches(fullText);
 
+    if (!root) {
+      return Array.from(uniqueEmails);
+    }
+
     // 2. Scan `mailto:` anchor targets (e.g., "Apply Now" buttons hiding an email).
-    const anchorElements = document.querySelectorAll("a[href]");
+    const anchorElements = root.querySelectorAll("a[href]");
     for (const anchor of anchorElements) {
       const hrefProp = typeof anchor.href === "string" ? anchor.href : anchor.href?.baseVal || "";
       const rawHref = anchor.getAttribute("href") || hrefProp;
@@ -82,16 +176,26 @@
       addMatches(decoded);
     }
 
+    // 3. On webmail, extract structured sender attributes inside the opened thread.
+    if (isWebmail) {
+      const emailAttrNodes = root.querySelectorAll("[email], [data-hovercard-id]");
+      for (const node of emailAttrNodes) {
+        addMatches(node.getAttribute("email"));
+        addMatches(node.getAttribute("data-hovercard-id"));
+      }
+    }
+
     return Array.from(uniqueEmails);
   }
 
   /**
-   * Collects all unique outbound and internal link URLs on the page,
+   * Collects all unique outbound and internal link URLs within the extraction root,
    * ignoring empty href attributes and `javascript:` pseudo-links.
    */
-  function extractLinks() {
+  function extractLinks(root) {
+    if (!root) return [];
     const uniqueLinks = new Set();
-    const linkElements = document.querySelectorAll("a[href], area[href]");
+    const linkElements = root.querySelectorAll("a[href], area[href]");
 
     for (const element of linkElements) {
       let rawUrl = "";
@@ -117,13 +221,16 @@
   const title = (document.title || "").trim();
   const url = window.location.href || "";
 
-  // Extract full visible text first so email discovery covers the entire page,
+  const extractionRoot = getExtractionRoot();
+  const ownWebmailEmails = collectOwnWebmailEmails(extractionRoot);
+
+  // Extract full visible text first so email discovery covers the entire root,
   // then enforce the 5000-character cap for the `visible_text` payload field.
-  const fullVisibleText = getRawVisibleText();
+  const fullVisibleText = getRawVisibleText(extractionRoot);
   const visibleText = fullVisibleText.slice(0, MAX_VISIBLE_TEXT_LENGTH);
 
-  const emails = extractEmails(fullVisibleText);
-  const links = extractLinks();
+  const emails = extractEmails(extractionRoot, fullVisibleText, ownWebmailEmails);
+  const links = extractLinks(extractionRoot);
 
   // Return JSON-serializable payload as the script's completion value.
   return {
@@ -131,6 +238,6 @@
     url,
     visible_text: visibleText,
     emails,
-    links
+    links,
   };
 })();

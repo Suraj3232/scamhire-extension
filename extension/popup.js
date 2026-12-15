@@ -1,12 +1,11 @@
 /**
  * ScamHire AI — Popup Controller
  *
- * Coordinates user-initiated scans from the extension popup:
+ * Coordinates user-initiated offline scans from the extension popup:
  * 1. Waits for the user to click "Scan Current Page" (never scans automatically).
  * 2. Injects `extractor.js` into the active tab using `chrome.scripting.executeScript`.
- * 3. Sends extracted page data to `ScamHireAPI.analyzePage` (`http://localhost:8000/analyze`).
- * 4. Safely renders `score`, `level`, and `reasons` — or a clear error message if
- *    the backend is offline or the page cannot be scanned.
+ * 3. Runs `ScamHireDetector.analyze(extractedData)` locally with zero network calls.
+ * 4. Safely renders `score`, `level`, and `reasons` via `textContent` (no `innerHTML`).
  */
 (() => {
   "use strict";
@@ -255,28 +254,16 @@
       try {
         const extractedData = await extractActiveTabContent();
 
-        setScanningState(true, "Analyzing page with ScamHire AI...");
-        const analysis = await globalThis.ScamHireAPI.analyzePage(extractedData);
+        setScanningState(true, "Analyzing page...");
+        const analysis = globalThis.ScamHireDetector.analyze(extractedData);
 
         renderResult(analysis, extractedData);
       } catch (err) {
-        const { BackendError } = globalThis.ScamHireAPI;
-
-        if (BackendError && err instanceof BackendError) {
-          if (err.code === "BACKEND_UNREACHABLE") {
-            showError("Backend Not Running", err.message);
-          } else if (err.code === "TIMEOUT") {
-            showError("Backend Timed Out", err.message);
-          } else {
-            showError("Backend Error", err.message);
-          }
-        } else {
-          const message =
-            err && err.message
-              ? err.message
-              : "An unexpected error occurred while scanning this page.";
-          showError("Scan Failed", message);
-        }
+        const message =
+          err && err.message
+            ? err.message
+            : "An unexpected error occurred while scanning this page.";
+        showError("Scan Failed", message);
       } finally {
         setScanningState(false);
       }

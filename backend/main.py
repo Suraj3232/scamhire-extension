@@ -126,40 +126,133 @@ CheckResult = Optional[tuple[int, str]]
 # ---------------------------------------------------------------------------
 
 
+_PAYMENT_SENTENCE_BREAK_RE = re.compile(
+    r"(?<!\bRs)(?<!\bMr)(?<!\bMs)(?<!\bDr)(?<!\bno)(?<!\d)\.(?!\d)|[;\n\r!?]+",
+    re.IGNORECASE,
+)
+_PAYMENT_CONTRAST_BREAK_RE = re.compile(
+    r",?\s*\b(?:but|however|although|except|yet)\b",
+    re.IGNORECASE,
+)
+_PAYMENT_CLAUSE_SPLIT_RE = re.compile(r"(?:,\s+|\s+—\s+)")
+_PAYMENT_CLAUSE_NEGATION_RE = re.compile(
+    r"(?:"
+    r"\b(?:do|does|did|will|can|should|would|must)\s+not\s+(?:have\s+to\s+)?(?:charge|ask(?:\s+for)?|collect|require|demand|take|pay)\b"
+    r"|\b(?:don't|doesn't|didn't|won't|can't|cannot|never)\s+(?:have\s+to\s+)?(?:charge|ask(?:\s+for)?|collect|require|demand|take|pay)\b"
+    r"|\b(?:not|never)\s+(?:charging|asking(?:\s+for)?|collecting|requiring|demanding|taking|paying|required\s+to\s+pay|needed\s+to\s+pay)\b"
+    r"|\b(?:no|zero|without|never)\b"
+    r"|\bfree\s+of\s+(?:cost|charge)\b"
+    r")",
+    re.IGNORECASE,
+)
+_PAYMENT_LIST_NEGATION_RE = re.compile(
+    r"\b(?:do|does|did|will|can|should|would|must)\s+not\s+(?:have\s+to\s+)?(?:charge|ask(?:\s+for)?|collect|require|demand|take|pay)\b"
+    r"|\b(?:don't|doesn't|didn't|won't|can't|cannot|never)\s+(?:have\s+to\s+)?(?:charge|ask(?:\s+for)?|collect|require|demand|take|pay)\b"
+    r"|\b(?:not|never)\s+(?:charging|asking(?:\s+for)?|collecting|requiring|demanding|taking|paying|required\s+to\s+pay|needed\s+to\s+pay)\b"
+    r"|\b(?:no|zero|without)\s+(?:hidden\s+|upfront\s+|any\s+|mandatory\s+)?(?:(?:registration|processing|training|security|document\s+verification|refundable|application|fees?|deposits?|charges?|costs?)\s*(?:,|and|or)\s*)*$",
+    re.IGNORECASE,
+)
+_PAYMENT_SUFFIX_NEGATION_RE = re.compile(
+    r"(?:"
+    r"\b(?:is|are)?\s*(?:not\s+(?:required|applicable|charged|needed)|waived|free\s+of\s+(?:cost|charge)|none|nil)\b"
+    r"|(?:₹|rs\.?|inr)\s*0\b"
+    r")",
+    re.IGNORECASE,
+)
+_SALARY_UNIT_FOLLOWUP_RE = re.compile(
+    r"^\s*(?:per\s+(?:month|annum|year|week|day)|/\s*(?:month|mo|annum|year|yr)|lpa\b|stipend\b|bonus\b|salary\b|ctc\b|package\b)",
+    re.IGNORECASE,
+)
+
+
+def _is_payment_match_negated(text: str, start: int, end: int) -> bool:
+    """
+    Checks whether a matched payment/fee phrase is negated within its enclosing
+    sentence or clause (e.g. 'we do not charge any registration fee',
+    'no hidden registration fee', 'never ask for a processing fee',
+    'without any fee', 'free of cost').
+    """
+    sent_start = 0
+    for m in _PAYMENT_SENTENCE_BREAK_RE.finditer(text[:start]):
+        sent_start = m.end()
+
+    sent_end_match = _PAYMENT_SENTENCE_BREAK_RE.search(text, end)
+    sent_end = sent_end_match.start() if sent_end_match else len(text)
+
+    prefix = text[sent_start:start]
+    contrast_matches = list(_PAYMENT_CONTRAST_BREAK_RE.finditer(prefix))
+    if contrast_matches:
+        prefix = prefix[contrast_matches[-1].end():]
+
+    suffix = text[end:sent_end]
+    contrast_after = _PAYMENT_CONTRAST_BREAK_RE.search(suffix)
+    if contrast_after:
+        suffix = suffix[:contrast_after.start()]
+
+    if _PAYMENT_SUFFIX_NEGATION_RE.search(suffix):
+        return True
+
+    # Check the local clause after the last comma / em-dash separator.
+    clause_parts = _PAYMENT_CLAUSE_SPLIT_RE.split(prefix)
+    local_clause = clause_parts[-1] if clause_parts else prefix
+    if _PAYMENT_CLAUSE_NEGATION_RE.search(local_clause):
+        return True
+
+    # Also catch sentence-level verbs or negated fee lists across commas
+    # (e.g. "we do not charge any registration, processing, or training fee").
+    if _PAYMENT_LIST_NEGATION_RE.search(prefix):
+        return True
+
+    return False
+
+
 def check_payment_demand(text: str) -> CheckResult:
     """
     CHECK 1 — Payment demand (+50 points)
 
     Legitimate employers NEVER ask candidates to pay money during the hiring
-    process. Any mention of a registration fee, security deposit, training fee,
-    or similar wording — especially combined with the Indian Rupee symbol or
-    currency codes — is a very strong scam indicator.
-
-    The pattern also catches loose Rupee amounts like "₹999", while avoiding
-    salary ranges written in LPA (e.g., "₹8 - ₹13 LPA") and negated disclaimers
-    (e.g., "no registration fee").
+    process. Detects explicit fee/deposit phrases and payment amounts tied to a
+    payment, fee, deposit, or registration context — while ignoring negated
+    disclaimers and legitimate salary/stipend/bonus figures.
     """
-    # Positive fee/payment phrases (skipping simple negations like "no registration fee")
-    patterns = [
-        r"(?<!no\s)(?<!zero\s)\bregistration\s+fees?\b",
-        r"(?<!no\s)(?<!zero\s)\bprocessing\s+fees?\b",
-        r"(?<!no\s)(?<!zero\s)\bsecurity\s+deposits?\b",
-        r"(?<!no\s)(?<!zero\s)\btraining\s+fees?\b",
-        r"(?<!no\s)(?<!zero\s)\bdocument\s+verification\s+fees?\b",
-        r"(?<!no\s)(?<!zero\s)\brefundable\s+deposits?\b",
-        r"\bpay\s+(?:rs\.?|inr|₹)\s*[\d,]+",
-        r"₹\s*[\d,]+(?![\d,])(?!\s*(?:(?:–|-|to)\s*₹?\s*[\d,]+\s*)?lpa\b)",
-        r"\bpay\s+to\s+(?:receive|confirm|get)\b",
+    fee_phrase_patterns = [
+        r"\bregistration\s+fees?\b",
+        r"\bprocessing\s+fees?\b",
+        r"\bsecurity\s+deposits?\b",
+        r"\btraining\s+fees?\b",
+        r"\bdocument\s+verification\s+fees?\b",
+        r"\brefundable\s+deposits?\b",
+        r"\bpay\s+to\s+(?:receive|confirm|get|apply|register|join)\b",
         r"\bpay\b[^.\n]{0,40}\boffer\s+letter\b",
     ]
-    combined = "|".join(patterns)
-    if re.search(combined, text, re.IGNORECASE):
-        return (
-            50,
-            "Payment demand detected: The page asks candidates to pay a fee "
-            "(registration, security deposit, training, or document verification). "
-            "Legitimate employers never charge money to apply or receive an offer letter.",
-        )
+    amount_context_patterns = [
+        r"\b(?:pay|deposit|send|transfer|remit|payable)\b[^.\n]{0,30}?(?:₹|rs\.?|inr)\s*[\d,]+",
+        r"(?:₹|rs\.?|inr)\s*[\d,]+[^.\n]{0,25}?\b(?:registration|processing|verification|training|security|refundable|fees?|deposits?|payable|charges?)\b",
+        r"\b(?:fees?|deposits?|registration|payable|charges?)\b(?:\s+(?:of|is|amount|worth))?\s*:?\s*(?:₹|rs\.?|inr)\s*[\d,]+",
+    ]
+
+    for pattern in fee_phrase_patterns:
+        for match in re.finditer(pattern, text, re.IGNORECASE):
+            if not _is_payment_match_negated(text, match.start(), match.end()):
+                return (
+                    50,
+                    "Payment demand detected: The page asks candidates to pay a fee "
+                    "(registration, security deposit, training, or document verification). "
+                    "Legitimate employers never charge money to apply or receive an offer letter.",
+                )
+
+    for pattern in amount_context_patterns:
+        for match in re.finditer(pattern, text, re.IGNORECASE):
+            if _SALARY_UNIT_FOLLOWUP_RE.search(text[match.end():match.end() + 30]):
+                continue
+            if not _is_payment_match_negated(text, match.start(), match.end()):
+                return (
+                    50,
+                    "Payment demand detected: The page asks candidates to pay a fee "
+                    "(registration, security deposit, training, or document verification). "
+                    "Legitimate employers never charge money to apply or receive an offer letter.",
+                )
+
     return None
 
 
@@ -168,7 +261,7 @@ def check_personal_recruiter_email(emails: list[str]) -> CheckResult:
     CHECK 2 — Personal recruiter email (+20 points)
 
     Real corporate recruiters use company-domain email addresses (e.g. hr@tcs.com).
-    Using a free consumer mailbox (Gmail, Yahoo, Outlook, Hotmail, Rediffmail) as
+    Using a free consumer mailbox (Gmail, Yahoo, Outlook, Hotmail, Proton, etc.) as
     the official recruitment contact is a common red flag because such accounts are
     free to create, anonymous, and cannot be verified against a registered company.
     """
@@ -180,6 +273,13 @@ def check_personal_recruiter_email(emails: list[str]) -> CheckResult:
         "rediffmail.com",
         "yahoo.in",
         "ymail.com",
+        "proton.me",
+        "protonmail.com",
+        "icloud.com",
+        "live.com",
+        "zoho.com",
+        "aol.com",
+        "gmx.com",
     }
     for email in emails:
         try:
@@ -360,7 +460,7 @@ def check_suspicious_links(links: list[str], url: str = "") -> CheckResult:
     from inspecting the actual link. Checks both the page URL itself and all links on it.
     """
     suspicious_tlds = r"\.(xyz|top|click|work|loan|icu|gq|tk|ml|cf|ga|buzz|rest|fun)$"
-    shortener_domains = r"(?:^|\.)(bit\.ly|tinyurl\.com|t\.co|goo\.gl|ow\.ly|rb\.gy|is\.gd|short\.io|tiny\.cc)$"
+    shortener_domains = r"(?:^|\.)(bit\.ly|tinyurl\.com|goo\.gl|ow\.ly|rb\.gy|is\.gd|short\.io|tiny\.cc)$"
 
     candidates = [url, *links] if url else list(links)
     for link in candidates:
@@ -391,36 +491,37 @@ def check_suspicious_links(links: list[str], url: str = "") -> CheckResult:
     return None
 
 
-# Known companies and their expected official domain fragments.
-# If a page mentions one of these companies but the recruiter email or page URL
-# does not belong to their real domain, that is a strong impersonation signal.
-KNOWN_COMPANY_DOMAINS: dict[str, list[str]] = {
-    "tcs": ["tcs.com"],
-    "infosys": ["infosys.com"],
-    "wipro": ["wipro.com"],
-    "google": ["google.com", "google.co.in", "alphabet.com"],
-    "amazon": ["amazon.com", "amazon.jobs", "amazon.in", "a2z.com"],
-    "microsoft": ["microsoft.com"],
-    "accenture": ["accenture.com"],
-    "cognizant": ["cognizant.com", "ctsh.com"],
-    "capgemini": ["capgemini.com"],
-    "ibm": ["ibm.com"],
-    "hcltech": ["hcltech.com"],
-}
-
-# Official company names and domains used by Check 11 (lookalike domain detection).
-OFFICIAL_COMPANY_DOMAINS: dict[str, list[str]] = {
+# Unified mapping of known companies to all their official domains (used by both Check 9 and Check 11).
+COMPANY_OFFICIAL_DOMAINS: dict[str, list[str]] = {
     "TCS": ["tcs.com"],
     "Infosys": ["infosys.com"],
     "Wipro": ["wipro.com"],
-    "Google": ["google.com"],
-    "Amazon": ["amazon.com", "amazon.jobs", "amazon.in"],
+    "Google": ["google.com", "google.co.in", "alphabet.com"],
+    "Amazon": ["amazon.com", "amazon.jobs", "amazon.in", "a2z.com"],
     "Microsoft": ["microsoft.com"],
     "Accenture": ["accenture.com"],
-    "Cognizant": ["cognizant.com"],
+    "Cognizant": ["cognizant.com", "ctsh.com"],
     "Capgemini": ["capgemini.com"],
     "IBM": ["ibm.com"],
     "HCLTech": ["hcltech.com"],
+}
+
+# Legitimate job boards and ATS platforms that legitimately host third-party company
+# postings and company-named subdomains (e.g. tcs.myworkdayjobs.com).
+LEGITIMATE_JOB_PLATFORMS: set[str] = {
+    "linkedin.com",
+    "naukri.com",
+    "indeed.com",
+    "internshala.com",
+    "glassdoor.com",
+    "foundit.in",
+    "myworkdayjobs.com",
+    "greenhouse.io",
+    "lever.co",
+    "ashbyhq.com",
+    "smartrecruiters.com",
+    "icims.com",
+    "taleo.net",
 }
 
 # Common multi-part public suffixes so registered-domain extraction preserves
@@ -445,7 +546,7 @@ _MULTI_PART_PUBLIC_SUFFIXES: set[str] = {
 # Set of all official domains for quick O(1) lookup.
 _ALL_OFFICIAL_DOMAINS: set[str] = {
     domain.lower()
-    for domains in OFFICIAL_COMPANY_DOMAINS.values()
+    for domains in COMPANY_OFFICIAL_DOMAINS.values()
     for domain in domains
 }
 
@@ -458,7 +559,7 @@ _TEXT_DOMAIN_RE = re.compile(
 _TEXT_EMAIL_RE = re.compile(r"[a-zA-Z0-9._%+-]+@([a-zA-Z0-9.-]+\.[a-zA-Z]{2,})")
 
 
-def _host_matches_official(hostname: str, official_domains: list[str]) -> bool:
+def _host_matches_official(hostname: str, official_domains: list[str] | set[str]) -> bool:
     """Return True if hostname equals an official domain or is a subdomain of one."""
     if not hostname:
         return False
@@ -473,10 +574,16 @@ def check_domain_email_mismatch(text: str, url: str, emails: list[str]) -> Check
     to gain trust. This check looks for any mention of a known company name in the page
     text. If a known company is mentioned and a page URL or email is present, but neither
     belongs to that company's real official domain (exact match or subdomain), the job
-    posting is flagged for suspected impersonation.
+    posting is flagged for suspected impersonation. Pages hosted on legitimate job
+    boards or ATS platforms are excluded.
     """
     text_lower = text.lower()
     url_host = (urlparse(url.strip()).hostname or "").lower()
+
+    # Do not flag legitimate job boards / ATS platforms hosting company postings.
+    if _host_matches_official(url_host, LEGITIMATE_JOB_PLATFORMS):
+        return None
+
     email_domains = [
         email.strip().lower().split("@", 1)[1]
         for email in emails
@@ -487,9 +594,9 @@ def check_domain_email_mismatch(text: str, url: str, emails: list[str]) -> Check
     if not url_host and not email_domains:
         return None
 
-    for company, official_domains in KNOWN_COMPANY_DOMAINS.items():
+    for company, official_domains in COMPANY_OFFICIAL_DOMAINS.items():
         # Is the company name mentioned in the visible text?
-        if not re.search(rf"\b{re.escape(company)}\b", text_lower):
+        if not re.search(rf"\b{re.escape(company.lower())}\b", text_lower):
             continue
 
         # Does the page URL belong to an official domain?
@@ -503,9 +610,9 @@ def check_domain_email_mismatch(text: str, url: str, emails: list[str]) -> Check
         if not url_on_official and not email_on_official:
             return (
                 15,
-                f"Company impersonation suspected: The page mentions '{company.title()}' but "
+                f"Company impersonation suspected: The page mentions '{company}' but "
                 f"neither the page URL ('{url}') nor any recruiter email belongs to "
-                f"{company.title()}'s official domain(s) ({', '.join(official_domains)}). "
+                f"{company}'s official domain(s) ({', '.join(official_domains)}). "
                 "Scammers routinely use big company names to look credible while operating "
                 "from unrelated domains or free email accounts.",
             )
@@ -682,6 +789,7 @@ def check_lookalike_domain(
         if reg_domain in _ALL_OFFICIAL_DOMAINS:
             continue
 
+        is_legit_platform = reg_domain in LEGITIMATE_JOB_PLATFORMS
         domain_name = reg_domain.split(".")[0]
         normalized_name = normalize_homoglyphs(domain_name)
 
@@ -690,35 +798,35 @@ def check_lookalike_domain(
         host_parts = full_host.split(".")
         subdomain_labels = host_parts[:-reg_label_count] if len(host_parts) > reg_label_count else []
 
-        for company, official_domains in OFFICIAL_COMPANY_DOMAINS.items():
+        for company, official_domains in COMPANY_OFFICIAL_DOMAINS.items():
             if company in flagged_by_company:
                 continue
 
             company_key = company.lower()
-            official_names = {od.split(".")[0].lower() for od in official_domains}
 
             # 1. Company name contained in domain name (raw or after homoglyph swap).
+            # Do not treat a company name in a subdomain label on legitimate ATS/job
+            # platforms (e.g. tcs.myworkdayjobs.com) as a lookalike.
+            contains_subdomain_brand = not is_legit_platform and any(
+                lbl == company_key or normalize_homoglyphs(lbl) == company_key
+                for lbl in subdomain_labels
+            )
             contains_brand = (
                 company_key in domain_name
                 or company_key in normalized_name
-                or any(
-                    lbl == company_key or normalize_homoglyphs(lbl) == company_key
-                    for lbl in subdomain_labels
-                )
+                or contains_subdomain_brand
             )
 
-            # 2. Small Levenshtein edit distance (<= 2; <= 1 for 3-letter names like tcs/ibm
-            # to avoid false positives on unrelated short domains like t.me or tech.com).
+            # 2. Small Levenshtein edit distance (<= 2) for brand names > 3 chars.
+            # Short names (<= 3 chars, e.g. tcs, ibm) use exact/contains matching only
+            # to avoid flagging unrelated domains such as iim.ac.in or ics.org.
             near_typosquat = False
-            if len(domain_name) >= 3:
-                for official_name in official_names:
-                    max_dist = 1 if len(official_name) <= 3 else 2
-                    if (
-                        levenshtein_distance(domain_name, official_name) <= max_dist
-                        or levenshtein_distance(normalized_name, official_name) <= max_dist
-                    ):
-                        near_typosquat = True
-                        break
+            if len(company_key) > 3 and len(domain_name) >= 3:
+                if (
+                    levenshtein_distance(domain_name, company_key) <= 2
+                    or levenshtein_distance(normalized_name, company_key) <= 2
+                ):
+                    near_typosquat = True
 
             if contains_brand or near_typosquat:
                 flagged_by_company[company] = (reg_domain, official_domains[0])

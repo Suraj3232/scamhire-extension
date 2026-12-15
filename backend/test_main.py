@@ -684,4 +684,139 @@ class TestLookalikeDomain:
         assert "Google" in reason and "TCS" in reason
 
 
+class TestFalsePositiveFixes:
+    """Tests covering the false-positive fixes and expanded coverage."""
+
+    @pytest.mark.parametrize(
+        "disclaimer",
+        [
+            "We do not charge any registration fee at any stage.",
+            "No hidden registration fee or processing fee.",
+            "We never ask for a processing fee from candidates.",
+            "Apply without any fee or security deposit.",
+            "Training and registration fee is free of cost.",
+            "Candidates are not required to pay any registration fee.",
+        ],
+    )
+    def test_negated_payment_disclaimers_do_not_fire(self, disclaimer):
+        res = analyze(PageData(url="https://example.com/jobs", visible_text=disclaimer))
+        assert res.score == 0
+        assert res.level == "Low Risk"
+
+    def test_negation_in_one_clause_does_not_mask_fee_in_next_clause(self):
+        res = analyze(
+            PageData(
+                url="https://example.com/jobs",
+                visible_text="There is no registration fee, however a security deposit of ₹999 is required.",
+            )
+        )
+        assert res.score >= 50
+
+    @pytest.mark.parametrize(
+        "salary_text",
+        [
+            "Salary: ₹50,000 per month",
+            "Annual CTC: ₹12,00,000 per annum",
+            "Joining bonus: ₹25,000 bonus after 6 months",
+            "Internship stipend of ₹10,000 monthly",
+            "We pay ₹50,000 per month for full-time roles.",
+        ],
+    )
+    def test_bare_rupee_compensation_does_not_fire_payment_demand(self, salary_text):
+        res = analyze(PageData(url="https://example.com/jobs", visible_text=salary_text))
+        assert res.score == 0
+
+    @pytest.mark.parametrize(
+        "payment_text",
+        [
+            "Pay ₹999 to confirm your slot.",
+            "Registration fee of ₹500 applies.",
+            "Deposit ₹2,000 for laptop kit.",
+            "Send ₹499 to confirm your offer.",
+        ],
+    )
+    def test_contextual_rupee_payment_demands_fire(self, payment_text):
+        res = analyze(PageData(url="https://example.com/jobs", visible_text=payment_text))
+        assert res.score >= 50
+
+    @pytest.mark.parametrize(
+        "url,email,text",
+        [
+            ("https://www.google.co.in/careers", "jobs@google.co.in", "Careers at Google India"),
+            ("https://abc.alphabet.com/jobs", "hr@alphabet.com", "Google software engineer"),
+            ("https://careers.ctsh.com/job/1", "talent@ctsh.com", "Cognizant hiring engineers"),
+            ("https://www.a2z.com/jobs", "recruiting@a2z.com", "Amazon engineering role"),
+        ],
+    )
+    def test_unified_official_domains_not_flagged_in_check9_or_check11(self, url, email, text):
+        res = analyze(PageData(url=url, emails=[email], visible_text=text))
+        assert res.score == 0
+        assert res.level == "Low Risk"
+
+    @pytest.mark.parametrize(
+        "url,text",
+        [
+            ("https://www.linkedin.com/jobs/view/12345", "Software Engineer at Google"),
+            ("https://www.naukri.com/job-listings-tcs", "TCS hiring backend developers"),
+            ("https://in.indeed.com/viewjob?jk=abc", "Amazon India Software Developer"),
+            ("https://internshala.com/internship/detail/1", "Microsoft internship program"),
+            ("https://www.glassdoor.com/Job/infosys-jobs", "Infosys Systems Engineer"),
+            ("https://www.foundit.in/job/wipro-123", "Wipro Cloud Engineer"),
+            ("https://tcs.myworkdayjobs.com/en-US/Careers", "TCS Digital Hiring"),
+            ("https://boards.greenhouse.io/google/jobs/1", "Google Cloud Architect"),
+            ("https://jobs.lever.co/amazon-partner/1", "Amazon partner role"),
+            ("https://jobs.ashbyhq.com/accenture-team/1", "Accenture Consulting"),
+            ("https://jobs.smartrecruiters.com/IBM/1", "IBM Quantum Engineer"),
+            ("https://careers.icims.com/jobs/capgemini", "Capgemini Java Developer"),
+            ("https://hcltech.taleo.net/careersection/1", "HCLTech Support Engineer"),
+        ],
+    )
+    def test_legitimate_job_platforms_allowlisted_check9_and_check11(self, url, text):
+        res = analyze(PageData(url=url, visible_text=text, links=[url]))
+        assert res.score == 0
+        assert res.level == "Low Risk"
+
+    def test_short_brand_names_no_edit_distance_false_positives(self):
+        # iim.ac.in (dist 1 from ibm) and ics.org (dist 1 from tcs) must not trigger Check 11
+        res = analyze(
+            PageData(
+                url="https://www.iim.ac.in/placements",
+                links=["https://ics.org/careers"],
+                visible_text="Campus placement portal.",
+            )
+        )
+        assert res.score == 0
+        # Exact/contains matching for tcs/ibm still triggers
+        assert check_lookalike_domain("https://ibm-careers.xyz/apply", [], [], "") is not None
+        assert check_lookalike_domain("https://tcs-hiring.in/apply", [], [], "") is not None
+
+    @pytest.mark.parametrize(
+        "domain",
+        [
+            "proton.me",
+            "protonmail.com",
+            "icloud.com",
+            "live.com",
+            "zoho.com",
+            "aol.com",
+            "gmx.com",
+        ],
+    )
+    def test_extended_personal_email_domains_fire(self, domain):
+        res = analyze(PageData(emails=[f"recruiter@{domain}"]))
+        assert res.score >= 20
+        assert any("personal recruiter email" in r.lower() for r in res.reasons)
+
+    def test_t_co_not_treated_as_suspicious_shortener(self):
+        res = analyze(
+            PageData(
+                url="https://example.com/jobs",
+                links=["https://t.co/abc123"],
+                visible_text="Follow updates on our official feed.",
+            )
+        )
+        assert res.score == 0
+
+
+
 
